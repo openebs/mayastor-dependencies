@@ -172,10 +172,11 @@ if [ -n "$HUGEPAGES" ]; then
   setup_hugepages "$HUGEPAGES"
 fi
 
-if [ ${#MODULES[@]} -gt 0 ]; then
-  load_modules "${MODULES[@]}"
-fi
-
+# Packages first, as they may provide some of the modules
 if [ ${#PACKAGES[@]} -gt 0 ]; then
   install_missing_packages "${PACKAGES[@]}"
+fi
+
+if [ ${#MODULES[@]} -gt 0 ]; then
+  load_modules "${MODULES[@]}"
 fi
