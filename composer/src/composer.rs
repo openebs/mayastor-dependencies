@@ -1508,15 +1508,9 @@ impl ComposeTest {
             host_config: Some(host_config),
             networking_config: Some(NetworkingConfig { endpoints_config }),
             working_dir: Some(self.srcdir.to_str().unwrap()),
-            volumes: Some(
-                vec![
-                    ("/dev/hugepages", HashMap::new()),
-                    ("/nix", HashMap::new()),
-                    (self.srcdir.to_str().unwrap(), HashMap::new()),
-                ]
-                .into_iter()
-                .collect(),
-            ),
+            // Don't declare anonymous volumes here: the paths are bind mounted when needed, and
+            // for image based containers an anonymous /nix volume makes docker copy the image's
+            // whole nix store into a new volume on every create (~1s).
             labels: Some(
                 vec![(name_label.as_str(), self.name.as_str())]
                     .into_iter()
