@@ -27,6 +27,17 @@ inputs:
     description: Path to the niv sources.json, used to set the nixpkgs NIX_PATH
     required: false
     default: nix/sources.json
+  install-url:
+    description: >-
+      URL of the Nix installer script, eg https://releases.nixos.org/nix/nix-2.35.6/install.
+      Defaults to the installer of the Nix version pinned by install-nix-action.
+    required: false
+    default: ""
+  install-sha256:
+    description: >-
+      Expected sha256 of the installer script at install-url, verified by install-nix-action.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -65,6 +76,8 @@ runs:
         echo "user=${USER:-$(whoami)}" >> $GITHUB_OUTPUT
     - uses: cachix/install-nix-action@v32.1.0
       with:
+        install_url: ${{ inputs.install-url }}
+        install_sha256: ${{ inputs.install-sha256 }}
         nix_path: "${{ steps.nixpkgs.outputs.nix_path }}"
         install_options: ${{ runner.os == 'Linux' && '--no-daemon' || '' }}
         extra_nix_config: |
