@@ -318,6 +318,10 @@ pub struct ContainerSpec {
     bypass_default_mounts: bool,
     /// Bind binary directory instead of binary itself.
     bind_binary_dir: bool,
+    /// The container whose network namespace this one joins.
+    network_of: Option<ContainerName>,
+    /// Whether another container joins this one's network namespace.
+    joined: bool,
 }
 
 impl ContainerSpec {
@@ -493,6 +497,16 @@ impl ContainerSpec {
     /// This option is false by default.
     pub fn with_bind_binary_dir(mut self, enable: bool) -> Self {
         self.bind_binary_dir = enable;
+        self
+    }
+
+    /// Join the network namespace of the container `name`, as the containers of a pod share
+    /// theirs: this one is reached at that one's address, and reaches it on localhost.
+    /// `name` must be added first, and started first: autorun does not order them, so start
+    /// both yourself. Restarting `name` gives it a new namespace, which this one does not
+    /// follow: restart this one after it.
+    pub fn with_network_of(mut self, name: &str) -> Self {
+        self.network_of = Some(name.to_string());
         self
     }
 
@@ -746,13 +760,25 @@ impl Builder {
 
     /// add a generic container which runs a local binary
     pub fn add_container_spec(mut self, spec: ContainerSpec) -> Builder {
+        // One joining another's network namespace is at that one's address.
+        let peer_ip = spec.network_of.as_ref().map(|peer| {
+            let (peer, ip) = self
+                .containers
+                .iter_mut()
+                .find(|(c, _)| &c.name == peer)
+                .unwrap_or_else(|| panic!("{} joins {peer}, which is not added", spec.name));
+            peer.joined = true;
+            *ip
+        });
         if let Some(container) = self.existing_containers.get(&spec.name) {
             tracing::debug!("Reusing container: {}", spec.name);
             let next_ip = container.1;
             self.existing_containers.remove(&spec.name);
             self.containers.push((spec, next_ip));
         } else {
-            let next_ip = if self.network_mode == Some(NetworkMode::Host) {
+            let next_ip = if let Some(ip) = peer_ip {
+                ip
+            } else if self.network_mode == Some(NetworkMode::Host) {
                 Ipv4Addr::new(127, 0, 0, 1)
             } else {
                 self.next_ip().unwrap()
@@ -964,10 +990,14 @@ impl Builder {
             compose.network_id = compose.network_create().await.map_err(|e| e.to_string())?;
         }
 
-        let compose_ref = &compose;
-        let create_threads = self
+        // A container joining another's network namespace is created once that one exists.
+        let (joined, own): (Vec<_>, Vec<_>) = self
             .containers
             .iter()
+            .partition(|(spec, _)| spec.network_of.is_some());
+        let compose_ref = &compose;
+        let create_threads = own
+            .into_iter()
             .map(|(spec, ip)| async move {
                 let response = compose_ref.create_container(spec, *ip).await;
                 response.map(|r| (r, spec, *ip))
@@ -982,6 +1012,12 @@ impl Builder {
             compose
                 .containers
                 .insert(spec.name.to_string(), (response.id, ip));
+        }
+        for (spec, ip) in joined {
+            let response = compose.create_container(spec, *ip).await?;
+            compose
+                .containers
+                .insert(spec.name.to_string(), (response.id, *ip));
         }
 
         Ok(compose)
@@ -1211,13 +1247,43 @@ impl ComposeTest {
     }
 
     async fn list_network_containers(&self, name: &str) -> Result<Vec<ContainerSummary>, Error> {
-        self.docker
+        let mut containers = self
+            .docker
             .list_containers(Some(ListContainersOptions {
                 all: true,
                 filters: vec![("network", vec![name])].into_iter().collect(),
                 ..Default::default()
             }))
-            .await
+            .await?;
+        // Those joined to another's network namespace are not on the network themselves.
+        let joined_label = self.joined_label();
+        let joined = |c: &ContainerSummary| {
+            c.labels
+                .as_ref()
+                .is_some_and(|l| l.contains_key(&joined_label))
+        };
+        if containers.iter().any(joined) {
+            let label = format!("{}.name={}", self.label_prefix, name);
+            let labelled = self
+                .docker
+                .list_containers(Some(ListContainersOptions {
+                    all: true,
+                    filters: vec![("label", vec![label.as_str()])].into_iter().collect(),
+                    ..Default::default()
+                }))
+                .await?;
+            for container in labelled {
+                if !containers.iter().any(|c| c.id == container.id) {
+                    containers.push(container);
+                }
+            }
+        }
+        Ok(containers)
+    }
+
+    /// The label of a container another joins the network namespace of.
+    fn joined_label(&self) -> String {
+        format!("{}.joined", self.label_prefix)
     }
 
     /// list containers
@@ -1499,7 +1565,8 @@ impl ComposeTest {
         }
 
         let name_label = format!("{}.name", self.label_prefix);
-        let config = Config {
+        let joined_label = self.joined_label();
+        let mut config = Config {
             cmd: Some(cmd.iter().map(|s| s.to_str().unwrap()).collect()),
             env: Some(env.iter().map(|s| s.as_str()).collect()),
             entrypoint: Some(entrypoint.iter().map(|s| s.to_str().unwrap()).collect()),
@@ -1519,6 +1586,22 @@ impl ComposeTest {
             exposed_ports: Some(exposed_ports),
             ..Default::default()
         };
+
+        if spec.joined {
+            if let Some(labels) = config.labels.as_mut() {
+                labels.insert(joined_label.as_str(), "");
+            }
+        }
+        if let Some(peer) = &spec.network_of {
+            // Docker refuses any network configuration alongside another's namespace.
+            if let Some(host_config) = config.host_config.as_mut() {
+                host_config.network_mode = Some(format!("container:{peer}"));
+                host_config.port_bindings = None;
+            }
+            config.hostname = None;
+            config.networking_config = None;
+            config.exposed_ports = None;
+        }
 
         let container = self
             .docker
