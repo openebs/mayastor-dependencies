@@ -230,13 +230,16 @@ mod tests {
 
         // Configs built the usual way inherit compliance from the provider we
         // just installed, which is what the components who build their own on
-        // our behalf rely on.
+        // our behalf rely on. rustls deprecates building from the process default, but
+        // that's what this checks.
+        #[allow(deprecated)]
         rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth()
             .check_fips()
             .expect("built from the fips provider");
 
+        #[allow(deprecated)]
         rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(NoCerts))
