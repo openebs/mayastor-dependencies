@@ -48,6 +48,10 @@ service NexusRpc {
   rpc GetRebuildStats (RebuildStatsRequest) returns (RebuildStatsResponse) {}
   rpc GetRebuildHistory (RebuildHistoryRequest) returns (RebuildHistoryResponse) {}
   rpc ListRebuildHistory (ListRebuildHistoryRequest) returns (ListRebuildHistoryResponse) {}
+
+  // Nexus I/O pause by id
+  rpc PauseNexusIo (PauseNexusIoRequest) returns (PauseNexusIoResponse) {}
+  rpc ResumeNexusIo (ResumeNexusIoRequest) returns (ResumeNexusIoResponse) {}
 }
 
 // The label versioning for the nexus
@@ -233,6 +237,8 @@ message Nexus {
   optional NexusLabelVersion label_version = 10; // version of the nexus label layoyut
   optional uint64 bdev_size = 11; // the actual size of the nexus block device
   optional bool read_only = 12; // true when the nexus is currently published as ROX and rejects writes
+  optional bool io_paused = 13; // true while the nexus I/O is paused
+  repeated string io_pause_ids = 14; // ids of the pauses on the nexus I/O
 }
 
 message CreateNexusResponse {
@@ -465,5 +471,23 @@ message ResumeRebuildRequest {
 }
 
 message ResumeRebuildResponse {
+  Nexus nexus = 1;
+}
+
+message PauseNexusIoRequest {
+  string nexus_uuid = 1;  // uuid of the nexus
+  string pause_id = 2;    // id of the pause, eg: <group snapshot uuid>/<attempt>
+}
+
+message PauseNexusIoResponse {
+  Nexus nexus = 1;
+}
+
+message ResumeNexusIoRequest {
+  string nexus_uuid = 1;  // uuid of the nexus
+  string pause_id = 2;    // id of the pause, eg: <group snapshot uuid>/<attempt>
+}
+
+message ResumeNexusIoResponse {
   Nexus nexus = 1;
 }
