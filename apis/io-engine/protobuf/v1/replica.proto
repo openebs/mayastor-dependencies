@@ -15,6 +15,7 @@ service ReplicaRpc {
   rpc CreateReplica (CreateReplicaRequest) returns (Replica) {}
   rpc DestroyReplica (DestroyReplicaRequest) returns (google.protobuf.Empty) {}
   rpc ListReplicas (ListReplicaOptions) returns (ListReplicasResponse) {}
+  rpc ListReplicasPage (ListReplicasPageRequest) returns (ListReplicasPageResponse) {}
   rpc ShareReplica (ShareReplicaRequest) returns (Replica) {}
   rpc UnshareReplica (UnshareReplicaRequest) returns (Replica) {}
   rpc ResizeReplica (ResizeReplicaRequest) returns (Replica) {}
@@ -103,6 +104,22 @@ message ResizeReplicaRequest {
 // List of replicas and their properties.
 message ListReplicasResponse {
   repeated Replica replicas = 1;  // list of the replicas
+}
+
+message ListReplicasPageRequest {
+  // Filters must remain unchanged across pages.
+  ListReplicaOptions options = 1;
+  // Maximum number of replicas to return. Zero uses the server default.
+  // The server may return fewer replicas to respect its response size limit.
+  uint32 page_size = 2;
+  // Opaque token returned by the previous page. Empty for the first page.
+  bytes page_token = 3;
+}
+
+message ListReplicasPageResponse {
+  repeated Replica replicas = 1;
+  // Empty only when there are no more pages.
+  bytes next_page_token = 2;
 }
 
 message ListReplicaOptions {

@@ -57,9 +57,10 @@ pub mod replica {
         destroy_replica_request, list_replica_options,
         replica_rpc_client::ReplicaRpcClient,
         replica_rpc_server::{ReplicaRpc, ReplicaRpcServer},
-        CreateReplicaRequest, DestroyReplicaRequest, ListReplicaOptions, ListReplicasResponse,
-        Replica, ReplicaSpaceUsage, ResizeReplicaRequest, SetReplicaEntityIdRequest,
-        ShareReplicaRequest, SnapshotInfo, UnshareReplicaRequest,
+        CreateReplicaRequest, DestroyReplicaRequest, ListReplicaOptions, ListReplicasPageRequest,
+        ListReplicasPageResponse, ListReplicasResponse, Replica, ReplicaSpaceUsage,
+        ResizeReplicaRequest, SetReplicaEntityIdRequest, ShareReplicaRequest, SnapshotInfo,
+        UnshareReplicaRequest,
     };
 }
 pub mod snapshot {
