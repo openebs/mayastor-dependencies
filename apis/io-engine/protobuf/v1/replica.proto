@@ -15,6 +15,9 @@ service ReplicaRpc {
   rpc CreateReplica (CreateReplicaRequest) returns (Replica) {}
   rpc DestroyReplica (DestroyReplicaRequest) returns (google.protobuf.Empty) {}
   rpc ListReplicas (ListReplicaOptions) returns (ListReplicasResponse) {}
+  // Stream matching replicas in batches of at most 4 MiB per encoded response.
+  // The listing is complete only when the stream ends successfully.
+  rpc StreamReplicas (ListReplicaOptions) returns (stream ListReplicasResponse) {}
   rpc ShareReplica (ShareReplicaRequest) returns (Replica) {}
   rpc UnshareReplica (UnshareReplicaRequest) returns (Replica) {}
   rpc ResizeReplica (ResizeReplicaRequest) returns (Replica) {}
