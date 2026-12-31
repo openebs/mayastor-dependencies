@@ -45,6 +45,9 @@ pub const TEST_NET_NAME: &str = "engine-testing-network";
 pub const TEST_LABEL_PREFIX: &str = "io.composer.test";
 pub const TEST_NET_NETWORK: &str = "10.1.0.0/16";
 
+/// Serializes the network setup, as clusters which share it may be created at the same time.
+static NETWORK_SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Clone, EnumString, Display, Debug, PartialEq)]
 pub enum NetworkMode {
     #[strum(serialize = "host")]
@@ -582,6 +585,14 @@ pub struct Builder {
     rust_log: Option<String>,
     /// Add custom RUST_LOG_SILENCE env.
     rust_log_silence: Option<String>,
+    /// the network shared with others, otherwise we've our own, named after us
+    shared_network: Option<String>,
+    /// prefix for the names of the containers in docker
+    container_prefix: String,
+    /// publish the container ports on the host
+    publish_ports: bool,
+    /// the part of the network where the container ips are assigned from
+    ip_range: Option<Ipv4Network>,
 }
 
 impl Default for Builder {
@@ -616,6 +627,10 @@ impl Builder {
             logs_on_panic: true,
             rust_log: None,
             rust_log_silence: None,
+            shared_network: None,
+            container_prefix: String::new(),
+            publish_ports: true,
+            ip_range: None,
         }
     }
 
@@ -628,7 +643,10 @@ impl Builder {
     pub async fn load_existing_containers(mut self) -> Self {
         tracing::trace!("Loading Existing containers");
         let composer = self.clone().build_only().await.unwrap();
-        let containers = composer.list_network_containers(&self.name).await.unwrap();
+        let containers = composer
+            .list_network_containers(self.network_name())
+            .await
+            .unwrap();
         for container in containers {
             let networks = container
                 .network_settings
@@ -636,12 +654,14 @@ impl Builder {
                 .networks
                 .unwrap_or_default();
             if let Some(n) = container.names.unwrap_or_default().first() {
-                if let Some(endpoint) = networks.get(&self.name) {
+                if let Some(endpoint) = networks.get(self.network_name()) {
                     if let Some(ip) = endpoint.ip_address.clone() {
                         if let Ok(ip) = ip.parse() {
                             tracing::debug!("Reloading existing container: {}", n);
+                            let name = &n[1..];
+                            let name = name.strip_prefix(&self.container_prefix).unwrap_or(name);
                             self.existing_containers
-                                .insert(n[1..].into(), (container.id.unwrap_or_default(), ip));
+                                .insert(name.into(), (container.id.unwrap_or_default(), ip));
                         }
                     }
                 }
@@ -662,7 +682,7 @@ impl Builder {
     /// finds the next unused ip
     pub fn next_ip(&self) -> Result<Ipv4Addr, Error> {
         for ip in 2..=255u32 {
-            if let Some(ip) = self.network.nth(ip) {
+            if let Some(ip) = self.ip_range.unwrap_or(self.network).nth(ip) {
                 if self.existing_containers.values().all(|(_, e)| e != &ip)
                     && self.containers.iter().all(|(_, e)| e != &ip)
                 {
@@ -693,15 +713,24 @@ impl Builder {
 
     /// set the network for this test
     pub fn network(mut self, network: &str) -> Result<Builder, Error> {
-        self.network = network
+        self.network = Self::parse_network(network)?;
+        Ok(self)
+    }
+
+    fn parse_network(network: &str) -> Result<Ipv4Network, Error> {
+        network
             .parse()
             .map_err(|error| bollard::errors::Error::IOError {
                 err: std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!("Invalid network format: {error}"),
                 ),
-            })?;
-        Ok(self)
+            })
+    }
+
+    /// the name of the network used by the containers
+    fn network_name(&self) -> &str {
+        self.shared_network.as_ref().unwrap_or(&self.name)
     }
 
     /// set the network mode for this test.
@@ -720,6 +749,39 @@ impl Builder {
     pub fn label_prefix(mut self, prefix: &str) -> Builder {
         self.label_prefix = prefix.to_string();
         self
+    }
+
+    /// Use a network which is shared with others, rather than our own, so they can run at the
+    /// same time. It's created when missing, but it's not removed with us.
+    /// Each must have a different name, container prefix and `ip_range` from the network, and
+    /// at most one of them may publish its ports.
+    pub fn with_shared_network(mut self, name: &str, ip_range: &str) -> Result<Builder, Error> {
+        self.shared_network = Some(name.to_string());
+        self.ip_range = Some(Self::parse_network(ip_range)?);
+        Ok(self)
+    }
+
+    /// Prefix the names of the containers in docker, where they must be unique.
+    /// This is also how the containers reach each other, but this library
+    /// still refers to them by the name they were added with.
+    pub fn with_container_prefix(mut self, prefix: &str) -> Builder {
+        self.container_prefix = prefix.to_string();
+        self
+    }
+
+    /// Whether to publish the container ports on the host, which is the default.
+    /// Otherwise the containers can only be reached through their own address.
+    pub fn with_publish_ports(mut self, publish: bool) -> Builder {
+        self.publish_ports = publish;
+        self
+    }
+
+    /// Get the ip of a container which has been added.
+    pub fn container_ip(&self, name: &str) -> Option<Ipv4Addr> {
+        self.containers
+            .iter()
+            .find(|(c, _)| c.name == name)
+            .map(|(_, ip)| *ip)
     }
 
     /// add an io-engine container with a name
@@ -955,6 +1017,9 @@ impl Builder {
             logs_on_panic: self.logs_on_panic,
             rust_log: self.rust_log,
             rust_log_silence: self.rust_log_silence,
+            shared_network: self.shared_network,
+            container_prefix: self.container_prefix,
+            publish_ports: self.publish_ports,
         };
 
         if self.network_mode == Some(NetworkMode::Host) {
@@ -1041,6 +1106,12 @@ pub struct ComposeTest {
     rust_log: Option<String>,
     /// Add custom RUST_LOG_SILENCE env.
     rust_log_silence: Option<String>,
+    /// the network shared with others, otherwise we've our own, named after us
+    shared_network: Option<String>,
+    /// prefix for the names of the containers in docker
+    container_prefix: String,
+    /// publish the container ports on the host
+    publish_ports: bool,
 }
 
 impl Drop for ComposeTest {
@@ -1052,6 +1123,7 @@ impl Drop for ComposeTest {
 
         if self.clean && (!thread::panicking() || self.allow_clean_on_panic) {
             self.shutdown_order.iter().for_each(|c| {
+                let c = self.docker_ref(c);
                 std::process::Command::new("docker")
                     .args(["kill", "-s", "term", c])
                     .output()
@@ -1059,6 +1131,7 @@ impl Drop for ComposeTest {
             });
 
             self.containers.keys().for_each(|c| {
+                let c = self.docker_ref(c);
                 std::process::Command::new("docker")
                     .args(["kill", "-s", "term", c])
                     .output()
@@ -1073,10 +1146,12 @@ impl Drop for ComposeTest {
                     .unwrap();
             });
 
-            std::process::Command::new("docker")
-                .args(["network", "rm", &self.name])
-                .output()
-                .unwrap();
+            if self.shared_network.is_none() {
+                std::process::Command::new("docker")
+                    .args(["network", "rm", &self.name])
+                    .output()
+                    .unwrap();
+            }
         }
     }
 }
@@ -1086,14 +1161,16 @@ impl ComposeTest {
     /// name already exists it will be reused. Note that we do not check the
     /// networking IP and/or subnets
     async fn network_create(&mut self) -> Result<NetworkId, Error> {
+        let _setup = NETWORK_SETUP.lock().await;
+        let network_name = self.network_name().to_string();
         let mut net = self.network_list_labeled().await?;
         if !net.is_empty() {
             let first = net.pop().unwrap();
-            if Some(self.name.clone()) == first.name {
+            if Some(&network_name) == first.name.as_ref() {
                 // reuse the same network
                 self.network_id = first.id.unwrap();
                 // but clean up the existing containers
-                self.prune_network_containers(&self.name, self.prune)
+                self.prune_network_containers(&network_name, self.prune)
                     .await?;
                 return Ok(self.network_id.clone());
             } else {
@@ -1104,7 +1181,7 @@ impl ComposeTest {
         let name_label = self.label_prefix();
         // we use the same network everywhere
         let create_opts = CreateNetworkOptions {
-            name: self.name.as_str(),
+            name: network_name.as_str(),
             check_duplicate: true,
             driver: "bridge",
             internal: false,
@@ -1115,7 +1192,7 @@ impl ComposeTest {
             options: vec![("com.docker.network.bridge.name", "mayabridge0")]
                 .into_iter()
                 .collect(),
-            labels: vec![(name_label.as_str(), self.name.as_str())]
+            labels: vec![(name_label.as_str(), network_name.as_str())]
                 .into_iter()
                 .collect(),
         };
@@ -1139,6 +1216,30 @@ impl ComposeTest {
             }
         }
         Ok(())
+    }
+
+    /// The name of the network used by the containers.
+    pub fn network_name(&self) -> &str {
+        self.shared_network.as_ref().unwrap_or(&self.name)
+    }
+
+    /// Whether the network is shared with others, so it should not be removed with us.
+    pub fn is_network_shared(&self) -> bool {
+        self.shared_network.is_some()
+    }
+
+    /// The name of a container in docker.
+    fn docker_name(&self, name: &str) -> String {
+        format!("{}{name}", self.container_prefix)
+    }
+
+    /// What docker knows a container by: its id if it's one of ours, otherwise it's taken
+    /// as is, as it may be the name or the id of any other container.
+    fn docker_ref<'a>(&'a self, name: &'a str) -> &'a str {
+        match self.containers.get(name) {
+            Some((id, _)) => id.as_str(),
+            None => name,
+        }
     }
 
     /// remove all containers from the network
@@ -1210,7 +1311,11 @@ impl ComposeTest {
             .await
     }
 
+    /// List the containers in the network or, when it's the shared one, only our own.
     async fn list_network_containers(&self, name: &str) -> Result<Vec<ContainerSummary>, Error> {
+        if self.shared_network.as_deref() == Some(name) {
+            return self.list_cluster_containers().await;
+        }
         self.docker
             .list_containers(Some(ListContainersOptions {
                 all: true,
@@ -1283,13 +1388,16 @@ impl ComposeTest {
     /// remove all containers and its network
     async fn remove_all(&self) -> Result<(), Error> {
         for k in &self.containers {
+            let id = self.docker_ref(k.0);
             self.stop(k.0).await?;
-            self.remove_container(k.0).await?;
-            while let Ok(_c) = self.docker.inspect_container(k.0, None).await {
+            self.remove_container(id).await?;
+            while let Ok(_c) = self.docker.inspect_container(id, None).await {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
-        self.network_remove(&self.name).await?;
+        if self.shared_network.is_none() {
+            self.network_remove(&self.name).await?;
+        }
         Ok(())
     }
 
@@ -1327,14 +1435,15 @@ impl ComposeTest {
         spec: &ContainerSpec,
         ipv4: Ipv4Addr,
     ) -> Result<ContainerCreateResponse, Error> {
-        tracing::debug!("Creating container: {}", spec.name);
+        let docker_name = self.docker_name(&spec.name);
+        tracing::debug!("Creating container: {docker_name}");
 
         if self.prune || self.prune_matching {
-            tracing::debug!("Killing/Removing container: {}", spec.name);
+            tracing::debug!("Killing/Removing container: {docker_name}");
             let _ = self
                 .docker
                 .remove_container(
-                    &spec.name,
+                    &docker_name,
                     Some(RemoveContainerOptions {
                         v: false,
                         force: true,
@@ -1409,7 +1518,7 @@ impl ComposeTest {
 
         let mut endpoints_config = HashMap::new();
         endpoints_config.insert(
-            self.name.as_str(),
+            self.network_name(),
             EndpointSettings {
                 network_id: Some(self.network_id.to_string()),
                 ipam_config: Some(EndpointIpamConfig {
@@ -1436,7 +1545,6 @@ impl ComposeTest {
             })
         }
 
-        let name = spec.name.as_str();
         let mut cmd = spec.commands(&self.name);
         let image = spec
             .image
@@ -1498,13 +1606,17 @@ impl ComposeTest {
             }
         }
 
+        if !self.publish_ports {
+            host_config.port_bindings = None;
+        }
+
         let name_label = format!("{}.name", self.label_prefix);
         let config = Config {
             cmd: Some(cmd.iter().map(|s| s.to_str().unwrap()).collect()),
             env: Some(env.iter().map(|s| s.as_str()).collect()),
             entrypoint: Some(entrypoint.iter().map(|s| s.to_str().unwrap()).collect()),
             image,
-            hostname: Some(name),
+            hostname: Some(docker_name.as_str()),
             host_config: Some(host_config),
             networking_config: Some(NetworkingConfig { endpoints_config }),
             working_dir: Some(self.srcdir.to_str().unwrap()),
@@ -1524,7 +1636,7 @@ impl ComposeTest {
             .docker
             .create_container(
                 Some(CreateContainerOptions {
-                    name,
+                    name: docker_name.as_str(),
                     platform: None,
                 }),
                 config,
@@ -1705,7 +1817,7 @@ impl ComposeTest {
         let logs = self
             .docker
             .logs(
-                name,
+                self.docker_ref(name),
                 Some(LogsOptions {
                     follow: false,
                     stdout: true,
@@ -1766,7 +1878,7 @@ impl ComposeTest {
     /// check if a container exists
     pub async fn container_exists(&self, name: &str) -> bool {
         let containers = self
-            .list_network_containers(&self.name)
+            .list_network_containers(self.network_name())
             .await
             .unwrap_or_default();
 
@@ -1782,7 +1894,7 @@ impl ComposeTest {
     /// stop all the containers part of the network
     /// returns the last error, if any or Ok
     pub async fn stop_network_containers(&self) -> Result<(), Error> {
-        let containers = self.list_network_containers(&self.name).await?;
+        let containers = self.list_network_containers(self.network_name()).await?;
 
         let stop_tasks = containers
             .into_iter()
@@ -1810,7 +1922,7 @@ impl ComposeTest {
     /// returns the last error, if any or Ok
     pub async fn restart_network_containers(&self) -> Result<(), Error> {
         let mut result = Ok(());
-        let containers = self.list_network_containers(&self.name).await?;
+        let containers = self.list_network_containers(self.network_name()).await?;
         for container in containers {
             if let Some(id) = container.id {
                 if let Err(e) = self.restart_id(&id).await {
@@ -1824,7 +1936,9 @@ impl ComposeTest {
 
     /// inspect the given container
     pub async fn inspect(&self, name: &str) -> Result<ContainerInspectResponse, Error> {
-        self.docker.inspect_container(name, None).await
+        self.docker
+            .inspect_container(self.docker_ref(name), None)
+            .await
     }
 
     /// pause the container; unfortunately, when the API returns it does not
@@ -1863,7 +1977,7 @@ impl ComposeTest {
         let exec = self
             .docker
             .create_exec(
-                name,
+                self.docker_ref(name),
                 CreateExecOptions {
                     cmd: Some(command.into_iter().map(Into::into).collect()),
                     attach_stderr: Some(true),
@@ -1897,7 +2011,7 @@ impl ComposeTest {
     pub fn print_log(&self, cont: &str) {
         println!("Logs from container '{cont}':");
         if let Ok(o) = std::process::Command::new("docker")
-            .args(["logs", cont])
+            .args(["logs", self.docker_ref(cont)])
             .output()
         {
             println!("stdout:\n{}", String::from_utf8_lossy(&o.stdout));

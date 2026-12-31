@@ -337,9 +337,23 @@ impl rustls::client::danger::ServerCertVerifier for CaMembershipVerification {
 /// The ALPN protocol of gRPC's HTTP/2 transport.
 const H2_ALPN: &[u8] = b"h2";
 
+/// A client configuration builder on the process' crypto provider.
+fn client_builder() -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    rustls::ClientConfig::builder_with_provider(fips::provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports the default protocol versions")
+}
+
+/// A server configuration builder on the process' crypto provider.
+fn server_builder() -> rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier> {
+    rustls::ServerConfig::builder_with_provider(fips::provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports the default protocol versions")
+}
+
 /// Build a client TLS configuration that bypasses server certificate verification (auto-TLS).
 pub fn auto_client_config() -> rustls::ClientConfig {
-    let mut config = rustls::ClientConfig::builder()
+    let mut config = client_builder()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     config
@@ -366,7 +380,7 @@ pub fn auto_server_config(subject_alt_names: Vec<String>) -> Result<rustls::Serv
     let private_key =
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(material.key_pair.serialize_der()));
 
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = server_builder()
         .with_no_client_auth()
         .with_single_cert(vec![certificate], private_key)
         .map_err(|source| Error::InvalidCertificate {
@@ -434,7 +448,7 @@ pub fn file_client_config(
     private_key: Option<&Path>,
 ) -> Result<rustls::ClientConfig, Error> {
     let roots = Arc::new(root_store(ca_certificate, CertFile::CaFile)?);
-    let builder = rustls::ClientConfig::builder()
+    let builder = client_builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(CaMembershipVerification { roots }));
     let mut config = match (certificate, private_key) {
@@ -465,13 +479,16 @@ pub fn file_server_config(
     let certificates = read_certificates(certificate, CertFile::Certificate)?;
     let private_key = read_private_key(private_key)?;
 
-    let builder = rustls::ServerConfig::builder();
+    let builder = server_builder();
     let mut config = match client_ca_certificate {
         Some(ca_certificate) => {
             let roots = root_store(Some(ca_certificate), CertFile::ClientCaFile)?;
-            let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-                .build()
-                .map_err(|source| Error::ClientVerifier { source })?;
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(roots),
+                fips::provider(),
+            )
+            .build()
+            .map_err(|source| Error::ClientVerifier { source })?;
             builder
                 .with_client_cert_verifier(verifier)
                 .with_single_cert(certificates, private_key)
