@@ -74,7 +74,7 @@ runs:
       run: |
         echo "nix_path=nixpkgs=$(jq -r '.nixpkgs.url' "$NIX_SOURCES")" >> $GITHUB_OUTPUT
         echo "user=${USER:-$(whoami)}" >> $GITHUB_OUTPUT
-    - uses: cachix/install-nix-action@v32.1.0
+    - uses: cachix/install-nix-action@v32.1.1
       with:
         install_url: ${{ inputs.install-url }}
         install_sha256: ${{ inputs.install-sha256 }}
